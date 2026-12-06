@@ -3,6 +3,11 @@
 Older release notes for Turbo Search for WooCommerce (Free). See readme.txt
 for the current and immediately previous release.
 
+= 1.11.29 =
+* Fix: starting a new index rebuild while the previous one was finishing could swap a half-built index into live search. Starting a rebuild and swapping in the finished index now wait for each other, and the swap is skipped if a newer rebuild has started.
+* Fix: a duplicate final batch of the same rebuild could record a false "staging table empty" error after a successful rebuild.
+* Fix: the "Rebuild index" button now reports an error when the rebuild could not be set up, instead of reporting success.
+
 = 1.11.28 =
 * Fix: after a plugin update, search could keep showing results cached by the previous version for up to a day, so search fixes did not appear right away. Cached results are now cleared once whenever the plugin version changes, including when switching between Free and Pro.
 

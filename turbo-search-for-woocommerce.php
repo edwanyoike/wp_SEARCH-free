@@ -5,7 +5,7 @@ declare(strict_types=1);
  * Plugin Name:          OzuLabs Turbo Search for WooCommerce
  * Plugin URI:           https://ozulabs.com/plugins/turbo-search/
  * Description:          A high-performance, zero-dependency WooCommerce search engine using native FULLTEXT indexing.
- * Version:              1.11.30
+ * Version:              1.11.31
  * Author:               Ozulabs
  * Author URI:           https://ozulabs.com
  * License:              GPLv2 or later
@@ -15,7 +15,7 @@ declare(strict_types=1);
  * Requires PHP:         8.0
  * Requires Plugins:     woocommerce
  * WC requires at least: 8.0
- * WC tested up to:      10.8
+ * WC tested up to:      11.3
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -115,7 +115,7 @@ if ( ! function_exists( 'otsw_deny_activation_if_pro_active' ) ) {
 }
 
 // Define core constants.
-define( 'OTSW_VERSION', '1.11.30' );
+define( 'OTSW_VERSION', '1.11.31' );
 define( 'OTSW_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'OTSW_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'OTSW_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );

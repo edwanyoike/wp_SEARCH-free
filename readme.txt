@@ -5,7 +5,7 @@ Requires at least: 6.5
 Tested up to:      7.1
 Requires PHP:      8.0
 Requires Plugins:  woocommerce
-Stable tag:        1.11.30
+Stable tag:        1.11.31
 License:           GPLv2 or later
 License URI:       https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -81,12 +81,10 @@ Optionally, yes — "Recent Searches" (on by default, adjustable or disable-able
 
 == Changelog ==
 
+= 1.11.31 =
+* Compatibility: tested with WooCommerce 11.3.
+
 = 1.11.30 =
 * Tweak: the "Recent searches" heading in the search dropdown is now shown in normal case instead of capitals, and saved searches always appear as they were typed, even when the theme shows buttons in capitals.
-
-= 1.11.29 =
-* Fix: starting a new index rebuild while the previous one was finishing could swap a half-built index into live search. Starting a rebuild and swapping in the finished index now wait for each other, and the swap is skipped if a newer rebuild has started.
-* Fix: a duplicate final batch of the same rebuild could record a false "staging table empty" error after a successful rebuild.
-* Fix: the "Rebuild index" button now reports an error when the rebuild could not be set up, instead of reporting success.
 
 See changelog.txt for older releases.
