@@ -56,6 +56,48 @@ final class ActivatorTest extends TestCase {
 
 	// ── Schema migration on init ─────────────────────────────────────────────
 
+	// ── Result-cache invalidation on plugin version change ───────────────────
+
+	public function test_plugin_update_invalidates_cached_search_results_once(): void {
+		// Regression (demo, 2.16.25): a release that changed ranking kept
+		// serving the previous release's cached result lists for up to a day,
+		// because otsw_cache_version (embedded in every result-cache key) only
+		// moved on a reindex or a settings save — never on an update.
+		$this->healthyTables();
+		update_option( 'otsw_db_version', '0' );
+		update_option( 'otsw_mu_version', OTSW_VERSION );
+		update_option( 'otsw_cache_version', 52 );
+		update_option( 'otsw_plugin_version', '0.0.0-previous' );
+		$key_before = \OTSW\Search\Query_Normalizer::cache_key( 'ear', 'KES', (int) get_option( 'otsw_cache_version' ) );
+
+		Activator::init(); // first request on the new code
+
+		$this->assertSame( 53, (int) get_option( 'otsw_cache_version' ) );
+		$this->assertSame( OTSW_VERSION, get_option( 'otsw_plugin_version' ) );
+		$key_after = \OTSW\Search\Query_Normalizer::cache_key( 'ear', 'KES', (int) get_option( 'otsw_cache_version' ) );
+		$this->assertNotSame( $key_before, $key_after, 'the old release\'s cached entries must no longer be read' );
+
+		Activator::init(); // every later request: no further bumps
+
+		$this->assertSame( 53, (int) get_option( 'otsw_cache_version' ) );
+	}
+
+	public function test_unchanged_plugin_version_leaves_the_result_cache_alone(): void {
+		$this->healthyTables();
+		update_option( 'otsw_db_version', '0' );
+		update_option( 'otsw_mu_version', OTSW_VERSION );
+		update_option( 'otsw_cache_version', 7 );
+		update_option( 'otsw_plugin_version', OTSW_VERSION );
+
+		Activator::init();
+
+		$this->assertSame( 7, (int) get_option( 'otsw_cache_version' ) );
+	}
+
+	public function test_plugin_version_option_is_removed_by_uninstall_and_reset(): void {
+		$this->assertContains( 'otsw_plugin_version', Activator::PLUGIN_OPTIONS );
+	}
+
 	public function test_version_bump_runs_migration_and_stores_new_version(): void {
 		update_option( 'otsw_db_version', '1.0.0' );
 		update_option( 'otsw_mu_version', OTSW_VERSION ); // MU already current

@@ -38,6 +38,7 @@ class Activator {
 	 */
 	public const PLUGIN_OPTIONS = array(
 		'otsw_cache_version',
+		'otsw_plugin_version',
 		'otsw_db_version',
 		'otsw_mu_version',
 		'otsw_schema_error',
@@ -333,10 +334,42 @@ class Activator {
 			}
 		}
 
+		self::invalidate_result_cache_on_version_change();
+
 		// Handle newly created sites in a Multisite network
 		if ( is_multisite() ) {
 			add_action( 'wp_initialize_site', array( __CLASS__, 'on_new_site' ), 10, 2 );
 		}
+	}
+
+	/**
+	 * Invalidate cached search results once whenever the plugin version
+	 * changes (an update, a downgrade, or switching between Free and Pro).
+	 *
+	 * Results are cached for a day under keys that embed otsw_cache_version,
+	 * and that version only moved on a reindex or a settings save — never on
+	 * a plugin update. So a release that changed ranking kept serving the
+	 * previous release's result lists until each cached entry expired
+	 * (confirmed live on demo after 2.16.25: "ear" still returned the old
+	 * order until the cache version was bumped by hand). There is no update
+	 * hook to use instead: upgrader_process_complete runs the PREVIOUS
+	 * version's code still loaded in memory, and copying files in by hand
+	 * fires nothing — so compare the running version against the one last
+	 * seen.
+	 *
+	 * Steady state costs nothing: both options are autoloaded. Only the
+	 * cache version moves — Indexer::execute_cache_bust() would also stamp
+	 * "last indexed" and run transient GC, neither of which an update did.
+	 * The orphaned old-version entries expire on their own and the daily GC
+	 * drops them. Concurrent first requests may each bump the version; an
+	 * extra bump only costs one more cache miss.
+	 */
+	private static function invalidate_result_cache_on_version_change(): void {
+		if ( OTSW_VERSION === get_option( 'otsw_plugin_version' ) ) {
+			return;
+		}
+		update_option( 'otsw_cache_version', (int) get_option( 'otsw_cache_version', 1 ) + 1, true );
+		update_option( 'otsw_plugin_version', OTSW_VERSION, true );
 	}
 
 	/**

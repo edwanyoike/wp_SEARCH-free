@@ -5,7 +5,7 @@ Requires at least: 6.5
 Tested up to:      7.1
 Requires PHP:      8.0
 Requires Plugins:  woocommerce
-Stable tag:        1.11.27
+Stable tag:        1.11.28
 License:           GPLv2 or later
 License URI:       https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -81,12 +81,12 @@ Optionally, yes — "Recent Searches" (on by default, adjustable or disable-able
 
 == Changelog ==
 
+= 1.11.28 =
+* Fix: after a plugin update, search could keep showing results cached by the previous version for up to a day, so search fixes did not appear right away. Cached results are now cleared once whenever the plugin version changes, including when switching between Free and Pro.
+
 = 1.11.27 =
 * Fix: short searches no longer match products only because a word in their description contains the query. "ear" used to match descriptions mentioning "wear", "heart" or "pearl". Descriptions now match only at the start of a word, so "over-ear" and "earrings" still match. Titles and SKUs still match anywhere.
 * Improvement: products with the search term in their title now always rank above products that match only through their description. A title word that starts with the query (for example "Earrings" for "ear") ranks just below an exact title word.
 * Fix: on sites with APCu, the search rate limiter's counters never expired, so a busy visitor could stay blocked indefinitely. Counters now expire with their time window, and each search is counted once instead of up to three times per request.
-
-= 1.11.26 =
-* Fix: deleting both this edition and Pro together via the Plugins screen's "Bulk Actions → Delete" (both selected at once) could crash the site with a fatal PHP error, since WordPress runs both editions' uninstall cleanup in the same request and they declare an identically-named class. Reproduced against a real, deployed pre-rename build during a production migration. Deleting either edition on its own, one at a time, was never affected.
 
 See changelog.txt for older releases.
