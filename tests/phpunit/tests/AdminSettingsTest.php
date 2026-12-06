@@ -382,6 +382,47 @@ final class AdminSettingsTest extends TestCase {
 		$this->assertSame( '', $r->payload['last_error'], 'an in-progress rebuild must not show a stale error from before' );
 	}
 
+	/**
+	 * Regression (#3): the AJAX trigger duplicated the rebuild start inline
+	 * without the start/swap lock. It must go through the same locked path
+	 * as Indexer::start_rebuild(): lock → truncate staging → new epoch →
+	 * unlock.
+	 */
+	public function test_rebuild_trigger_truncates_staging_and_moves_the_epoch_under_the_rebuild_lock(): void {
+		$epoch_at_release = null;
+		$this->wpdb->handler = static function ( string $sql, string $type ) use ( &$epoch_at_release ) {
+			if ( str_contains( $sql, 'GET_LOCK' ) ) {
+				return '1';
+			}
+			if ( str_contains( $sql, 'RELEASE_LOCK' ) ) {
+				$epoch_at_release = get_option( 'otsw_rebuild_epoch' );
+				return '1';
+			}
+			return Fake_WPDB::defaultRun( $sql, $type );
+		};
+
+		$r = $this->ajax( array( Admin_Settings::class, 'ajax_rebuild_index' ) );
+
+		$this->assertTrue( $r->success );
+		$q        = $this->wpdb->queries;
+		$lock     = array_key_first( array_filter( $q, static fn( $s ) => str_contains( $s, 'GET_LOCK' ) ) );
+		$truncate = array_key_first( array_filter( $q, static fn( $s ) => str_contains( $s, 'TRUNCATE' ) ) );
+		$release  = array_key_first( array_filter( $q, static fn( $s ) => str_contains( $s, 'RELEASE_LOCK' ) ) );
+		$this->assertNotNull( $lock, 'the rebuild start must take the rebuild lock' );
+		$this->assertTrue( $lock < $truncate && $truncate < $release, 'staging must be truncated while the lock is held' );
+		$this->assertNotEmpty( $epoch_at_release, 'the new epoch must be recorded before the lock is released' );
+	}
+
+	public function test_rebuild_trigger_reports_failure_when_staging_setup_fails(): void {
+		$this->wpdb->handler = static fn( string $sql, string $type ) =>
+			str_contains( $sql, 'TRUNCATE' ) ? false : Fake_WPDB::defaultRun( $sql, $type );
+
+		$r = $this->ajax( array( Admin_Settings::class, 'ajax_rebuild_index' ) );
+
+		$this->assertFalse( $r->success, 'a rebuild that never started must not be reported as started' );
+		$this->assertSame( 'rebuild_setup_failed', get_option( 'otsw_last_rebuild_error' ) );
+	}
+
 	public function test_rebuild_trigger_clears_a_stale_error(): void {
 		update_option( 'otsw_last_rebuild_error', 'stuck_no_batch_dispatched' );
 

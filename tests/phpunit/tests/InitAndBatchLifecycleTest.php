@@ -294,6 +294,132 @@ final class InitAndBatchLifecycleTest extends TestCase {
 		};
 	}
 
+	/**
+	 * End-of-catalog handler with a scripted GET_LOCK result.
+	 *
+	 * @param mixed         $lock_result What SELECT GET_LOCK returns.
+	 * @param callable|null $on_lock     Runs when the lock is requested.
+	 * @param callable|null $on_rename   Returns the RENAME result (may throw).
+	 */
+	private function swapHandler( $lock_result, ?callable $on_lock = null, ?callable $on_rename = null ): void {
+		$this->wpdb->handler = static function ( string $sql, string $type ) use ( $lock_result, $on_lock, $on_rename ) {
+			if ( str_contains( $sql, 'GET_LOCK' ) ) {
+				if ( $on_lock ) {
+					$on_lock();
+				}
+				return $lock_result;
+			}
+			if ( str_contains( $sql, 'RELEASE_LOCK' ) ) {
+				return '1';
+			}
+			if ( 'col' === $type ) {
+				return array();
+			}
+			if ( 'var' === $type && str_contains( $sql, 'SHOW TABLES' ) ) {
+				preg_match( "/LIKE '([^']+)'/", $sql, $m );
+				return $m[1] ?? null;
+			}
+			if ( 'var' === $type && str_contains( $sql, 'SELECT 1 FROM' ) ) {
+				return 1;
+			}
+			if ( 'query' === $type && str_contains( $sql, 'RENAME TABLE' ) && $on_rename ) {
+				return $on_rename();
+			}
+			return 'query' === $type ? 1 : null;
+		};
+	}
+
+	/**
+	 * Regression (#3): a rebuild started after this final batch passed its
+	 * epoch check (simulated as happening while the batch waits for the
+	 * lock) must win — the older chain must not swap, and must not touch the
+	 * newer rebuild's indexing state.
+	 */
+	public function test_final_batch_stands_down_when_a_newer_rebuild_started_before_the_swap(): void {
+		update_option( 'otsw_rebuild_epoch', 42 );
+		update_option( 'otsw_is_indexing', 1 );
+		$this->swapHandler( '1', static function () {
+			update_option( 'otsw_rebuild_epoch', 43 );
+		} );
+
+		Indexer::process_batch( 9999, 42 );
+
+		$sql = implode( "\n", $this->wpdb->queries );
+		$this->assertStringNotContainsString( 'RENAME TABLE', $sql );
+		$this->assertSame( 1, get_option( 'otsw_is_indexing' ), 'the newer rebuild is still running' );
+		$this->assertFalse( get_option( 'otsw_last_rebuild_error' ) );
+		$this->assertStringContainsString( 'RELEASE_LOCK', $sql );
+	}
+
+	/**
+	 * Second review pass: with start/swap serialised, a duplicate final
+	 * batch for the same epoch now always runs after the first has swapped.
+	 * Staging is gone by then — it must stop quietly, not record
+	 * staging_empty against a rebuild that succeeded.
+	 */
+	public function test_duplicate_final_batch_after_a_completed_swap_stops_without_an_error(): void {
+		update_option( 'otsw_rebuild_epoch', 42 );
+		update_option( 'otsw_is_indexing', 0 ); // first run already finished
+		$locked = false;
+		$this->wpdb->handler = static function ( string $sql, string $type ) use ( &$locked ) {
+			if ( str_contains( $sql, 'GET_LOCK' ) ) {
+				$locked = true;
+				return '1';
+			}
+			if ( 'col' === $type ) {
+				return array();
+			}
+			if ( 'var' === $type && str_contains( $sql, 'SHOW TABLES' ) ) {
+				// Staging existed when this batch started; the other run swapped it while we waited.
+				if ( $locked && str_contains( $sql, 'search_index_stage' ) ) {
+					return null;
+				}
+				preg_match( "/LIKE '([^']+)'/", $sql, $m );
+				return $m[1] ?? null;
+			}
+			return 'query' === $type ? 1 : null;
+		};
+
+		Indexer::process_batch( 9999, 42 );
+
+		$sql = implode( "\n", $this->wpdb->queries );
+		$this->assertStringNotContainsString( 'RENAME TABLE', $sql );
+		$this->assertFalse( get_option( 'otsw_last_rebuild_error' ), 'no false staging_empty after a successful rebuild' );
+		$this->assertStringContainsString( 'RELEASE_LOCK', $sql );
+	}
+
+	public function test_final_batch_defers_the_swap_while_a_rebuild_start_holds_the_lock(): void {
+		update_option( 'otsw_rebuild_epoch', 42 );
+		update_option( 'otsw_is_indexing', 1 );
+		$this->swapHandler( '0' );
+
+		Indexer::process_batch( 9999, 42 );
+
+		$sql = implode( "\n", $this->wpdb->queries );
+		$this->assertStringNotContainsString( 'RENAME TABLE', $sql );
+		$this->assertStringNotContainsString( 'RELEASE_LOCK', $sql, 'a lock we never got must not be released' );
+		$retry = array_values( array_filter( $GLOBALS['otsw_test_as_calls'], static fn( $c ) => 'otsw_rebuild_index_batch' === $c['hook'] && 'schedule_single' === $c['fn'] ) );
+		$this->assertCount( 1, $retry );
+		$this->assertSame( array( 'last_id' => 9999, 'epoch' => 42 ), $retry[0]['args'] );
+		$this->assertSame( 1, get_option( 'otsw_is_indexing' ) );
+	}
+
+	public function test_rebuild_lock_is_released_when_the_swap_throws(): void {
+		update_option( 'otsw_rebuild_epoch', 42 );
+		update_option( 'otsw_is_indexing', 1 );
+		$this->swapHandler( '1', null, static function () {
+			throw new \RuntimeException( 'connection lost' );
+		} );
+
+		try {
+			Indexer::process_batch( 9999, 42 );
+		} catch ( \RuntimeException $e ) {
+			// process_batch() may rethrow for Action Scheduler; either way the lock must be released.
+		}
+
+		$this->assertStringContainsString( 'RELEASE_LOCK', implode( "\n", $this->wpdb->queries ) );
+	}
+
 	public function test_final_batch_swaps_tables_atomically_and_finishes(): void {
 		update_option( 'otsw_rebuild_epoch', 42 );
 		update_option( 'otsw_is_indexing', 1 );

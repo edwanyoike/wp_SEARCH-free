@@ -44,6 +44,16 @@ class Indexer {
 	private const BATCH_TIME_BUDGET = 120;
 
 	/**
+	 * Seconds the final swap waits for the rebuild lock. The only other
+	 * holder is schedule_full_rebuild()'s truncate-and-new-epoch section,
+	 * which is quick; on timeout the final batch is retried later.
+	 */
+	private const SWAP_LOCK_TIMEOUT = 10;
+
+	/** Seconds a rebuild start waits for the rebuild lock. */
+	private const START_LOCK_TIMEOUT = 30;
+
+	/**
 	 * Cap for the otsw_pending_product_updates option (see
 	 * add_pending_product_update()) — bounds worst-case autoloaded-option
 	 * growth if a site somehow keeps hitting the "both schedulers rejected
@@ -470,6 +480,54 @@ class Indexer {
 		delete_option( 'otsw_rebuild_phase' );
 	}
 
+	/**
+	 * MySQL named-lock name serialising rebuild start against the final swap.
+	 * GET_LOCK names are server-wide (not per database) and capped at 64
+	 * characters, so scope by database + table prefix and hash.
+	 */
+	private static function rebuild_lock_name(): string {
+		global $wpdb;
+		$db = defined( 'DB_NAME' ) ? (string) DB_NAME : '';
+		return 'otsw_rebuild_' . md5( $db . '|' . $wpdb->prefix );
+	}
+
+	/**
+	 * Take the rebuild start/swap lock.
+	 *
+	 * @param int $timeout Seconds to wait.
+	 * @return bool|null true = acquired; false = timed out (someone else holds
+	 *                   it); null = the server could not run GET_LOCK at all
+	 *                   (returns NULL on error) — callers then proceed
+	 *                   unlocked, which is the pre-lock behaviour.
+	 */
+	private static function acquire_rebuild_lock( int $timeout ): ?bool {
+		global $wpdb;
+		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::rebuild_lock_name(), $timeout ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		if ( null === $got ) {
+			return null;
+		}
+		return '1' === (string) $got;
+	}
+
+	private static function release_rebuild_lock(): void {
+		global $wpdb;
+		$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::rebuild_lock_name() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+	}
+
+	/**
+	 * Current rebuild epoch, re-read past this request's own option cache.
+	 * A batch reads the epoch when it starts; by the time it reaches the swap
+	 * another request may have started a newer rebuild, and without a
+	 * persistent object cache the in-request copy would still show the old
+	 * value.
+	 */
+	private static function fresh_rebuild_epoch(): int {
+		wp_cache_delete( 'otsw_rebuild_epoch', 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+		return (int) get_option( 'otsw_rebuild_epoch', 0 );
+	}
+
 	private static function log( string $message ): void {
 		// Routed through wc_get_logger() (source: ozulabs-turbo-search-for-woocommerce):
 		// WooCommerce log files are visible under WooCommerce → Status → Logs
@@ -571,76 +629,124 @@ class Indexer {
 
 		if ( empty( $products ) ) {
 			$old_table = $wpdb->prefix . 'otsw_search_index_old';
-			// SELECT 1 LIMIT 1 is O(1) — sufficient to guard against an empty staging
-			// table without paying the cost of a full COUNT(*) scan on large catalogs.
-			$stage_has_rows = (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i LIMIT 1', $stage_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 
-			self::log( sprintf( 'SWAP last_id=%d epoch=%d stage_has_rows=%d', $last_id, $epoch, (int) $stage_has_rows ) );
-
-			if ( $stage_has_rows ) {
-				update_option( 'otsw_rebuild_phase', 'swapping', false );
-				$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $old_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
-				$rename_ok = false !== $wpdb->query( $wpdb->prepare( 'RENAME TABLE %i TO %i, %i TO %i', $main_table, $old_table, $stage_table, $main_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
-
-				if ( ! $rename_ok ) {
-					// MySQL's multi-table RENAME is atomic for one statement
-					// — either both renames happen or neither does — so a
-					// failure here leaves $main_table (still the pre-rebuild
-					// data) and $stage_table (still the fully-built new
-					// data) exactly as they were; $old_table never came into
-					// existence. Proceeding to report success anyway — as
-					// this used to, silently — would clear otsw_is_indexing,
-					// bump otsw_last_indexed to "just now", and fire
-					// otsw_index_rebuild_complete while the site is still
-					// serving the OLD index: actively misleading, since the
-					// Settings page would show a fresh "Last successful
-					// index" timestamp for a swap that never happened.
-					// Retry through the same verified path as every other
-					// enqueue in this file, bounded the same way.
-					$attempts_key = 'otsw_swap_retry_' . $epoch;
-					$attempts     = (int) get_transient( $attempts_key );
-
-					if ( $attempts >= 5 ) {
-						Logger::log( sprintf( 'RENAME TABLE failed 5 times at swap (epoch=%d) — halting, old live index preserved: %s', $epoch, $wpdb->last_error ), 'warning' );
-						update_option( 'otsw_last_rebuild_error', 'swap_failed', false );
-						update_option( 'otsw_is_indexing', 0, false );
-						delete_option( 'otsw_rebuild_phase' );
-						delete_transient( $attempts_key );
-						return;
-					}
-
-					set_transient( $attempts_key, $attempts + 1, HOUR_IN_SECONDS );
-					self::log( sprintf( 'RENAME TABLE failed at swap (epoch=%d, attempt %d/5) — retrying: %s', $epoch, $attempts + 1, $wpdb->last_error ) );
+			// Start and swap are mutually exclusive: schedule_full_rebuild()
+			// takes the same lock while it truncates staging and moves the
+			// epoch on. Without it, a rebuild started after this batch passed
+			// the epoch check above could have its freshly-truncated (or
+			// half-filled) staging table swapped live by this older chain.
+			$lock = self::acquire_rebuild_lock( self::SWAP_LOCK_TIMEOUT );
+			if ( false === $lock ) {
+				// Lock busy (a new rebuild is starting right now). Retry this
+				// same final batch shortly; if a new epoch has taken over by
+				// then, the epoch guard at the top drops it.
+				self::log( sprintf( 'SWAP deferred — rebuild lock busy last_id=%d epoch=%d', $last_id, $epoch ) );
+				if ( function_exists( 'as_schedule_single_action' ) ) {
+					as_schedule_single_action( time() + 30, 'otsw_rebuild_index_batch', array(
+						'last_id' => $last_id,
+						'epoch'   => $epoch,
+					), 'ozulabs-turbo-search-for-woocommerce' );
+				} else {
 					self::enqueue_batch_with_retry( $last_id, $epoch );
+				}
+				return;
+			}
+
+			try {
+				// Re-check under the lock, bypassing this request's option
+				// cache — the epoch read at the top of this batch may be
+				// minutes old by now.
+				$locked_epoch = self::fresh_rebuild_epoch();
+				if ( $epoch !== $locked_epoch ) {
+					self::log( sprintf( 'SWAP skipped — epoch=%d superseded by %d; leaving state to the newer rebuild', $epoch, $locked_epoch ) );
 					return;
 				}
 
-				delete_transient( 'otsw_swap_retry_' . $epoch );
-				$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $old_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
-
-				// Typo-correction vocabulary (otsw_search_terms*) is a Pro-only
-				// feature — this edition never creates those tables, so there is
-				// nothing to swap here (see PORTING.md).
-
-				// OPTIMIZE TABLE can take minutes on large catalogs — dispatch it as a
-				// separate async action so it never runs inside this FPM request.
-				update_option( 'otsw_rebuild_phase', 'optimizing', false );
-				if ( function_exists( 'as_enqueue_async_action' ) ) {
-					// $unique=true, $priority=10 — the trailing args were
-					// previously (0, true), which cast true to priority 1
-					// instead of the intended 10, and left unique false when
-					// only one queued optimize job is ever needed.
-					as_enqueue_async_action( 'otsw_optimize_index', array(), 'ozulabs-turbo-search-for-woocommerce', true, 10 );
+				// A duplicate of this final batch for the same epoch (e.g. one
+				// the status-poll self-heal queued) may have swapped while this
+				// one waited for the lock — staging is then already live. Stop
+				// quietly rather than report a false "staging empty" error
+				// after a successful rebuild.
+				if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $stage_table ) ) !== $stage_table ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+					self::log( sprintf( 'SWAP skipped — staging already swapped for epoch=%d', $epoch ) );
+					return;
 				}
-			} else {
-				// Staging table existed but was empty — this means the rebuild produced
-				// no rows (all products draft/private, or staging was truncated mid-run).
-				// Keep the old live index in place and surface a recoverable error state.
-				self::log( 'SWAP aborted — staging table is empty; old live index preserved' );
-				update_option( 'otsw_last_rebuild_error', 'staging_empty', false );
-				update_option( 'otsw_is_indexing', 0, false );
-				delete_option( 'otsw_rebuild_phase' );
-				return;
+
+				// SELECT 1 LIMIT 1 is O(1) — sufficient to guard against an empty staging
+				// table without paying the cost of a full COUNT(*) scan on large catalogs.
+				$stage_has_rows = (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i LIMIT 1', $stage_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+				self::log( sprintf( 'SWAP last_id=%d epoch=%d stage_has_rows=%d', $last_id, $epoch, (int) $stage_has_rows ) );
+
+				if ( $stage_has_rows ) {
+					update_option( 'otsw_rebuild_phase', 'swapping', false );
+					$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $old_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+					$rename_ok = false !== $wpdb->query( $wpdb->prepare( 'RENAME TABLE %i TO %i, %i TO %i', $main_table, $old_table, $stage_table, $main_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+
+					if ( ! $rename_ok ) {
+						// MySQL's multi-table RENAME is atomic for one statement
+						// — either both renames happen or neither does — so a
+						// failure here leaves $main_table (still the pre-rebuild
+						// data) and $stage_table (still the fully-built new
+						// data) exactly as they were; $old_table never came into
+						// existence. Proceeding to report success anyway — as
+						// this used to, silently — would clear otsw_is_indexing,
+						// bump otsw_last_indexed to "just now", and fire
+						// otsw_index_rebuild_complete while the site is still
+						// serving the OLD index: actively misleading, since the
+						// Settings page would show a fresh "Last successful
+						// index" timestamp for a swap that never happened.
+						// Retry through the same verified path as every other
+						// enqueue in this file, bounded the same way.
+						$attempts_key = 'otsw_swap_retry_' . $epoch;
+						$attempts     = (int) get_transient( $attempts_key );
+
+						if ( $attempts >= 5 ) {
+							Logger::log( sprintf( 'RENAME TABLE failed 5 times at swap (epoch=%d) — halting, old live index preserved: %s', $epoch, $wpdb->last_error ), 'warning' );
+							update_option( 'otsw_last_rebuild_error', 'swap_failed', false );
+							update_option( 'otsw_is_indexing', 0, false );
+							delete_option( 'otsw_rebuild_phase' );
+							delete_transient( $attempts_key );
+							return;
+						}
+
+						set_transient( $attempts_key, $attempts + 1, HOUR_IN_SECONDS );
+						self::log( sprintf( 'RENAME TABLE failed at swap (epoch=%d, attempt %d/5) — retrying: %s', $epoch, $attempts + 1, $wpdb->last_error ) );
+						self::enqueue_batch_with_retry( $last_id, $epoch );
+						return;
+					}
+
+					delete_transient( 'otsw_swap_retry_' . $epoch );
+					$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $old_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
+
+					// Typo-correction vocabulary (otsw_search_terms*) is a Pro-only
+					// feature — this edition never creates those tables, so there is
+					// nothing to swap here (see PORTING.md).
+
+					// OPTIMIZE TABLE can take minutes on large catalogs — dispatch it as a
+					// separate async action so it never runs inside this FPM request.
+					update_option( 'otsw_rebuild_phase', 'optimizing', false );
+					if ( function_exists( 'as_enqueue_async_action' ) ) {
+						// $unique=true, $priority=10 — the trailing args were
+						// previously (0, true), which cast true to priority 1
+						// instead of the intended 10, and left unique false when
+						// only one queued optimize job is ever needed.
+						as_enqueue_async_action( 'otsw_optimize_index', array(), 'ozulabs-turbo-search-for-woocommerce', true, 10 );
+					}
+				} else {
+					// Staging table existed but was empty — this means the rebuild produced
+					// no rows (all products draft/private, or staging was truncated mid-run).
+					// Keep the old live index in place and surface a recoverable error state.
+					self::log( 'SWAP aborted — staging table is empty; old live index preserved' );
+					update_option( 'otsw_last_rebuild_error', 'staging_empty', false );
+					update_option( 'otsw_is_indexing', 0, false );
+					delete_option( 'otsw_rebuild_phase' );
+					return;
+				}
+			} finally {
+				if ( true === $lock ) {
+					self::release_rebuild_lock();
+				}
 			}
 
 			update_option( 'otsw_is_indexing', 0, false );
@@ -1510,15 +1616,37 @@ class Indexer {
 	/**
 	 * Public entry point for triggering a full rebuild (e.g. from Activator).
 	 */
-	public static function start_rebuild(): void {
-		self::schedule_full_rebuild();
+	public static function start_rebuild(): bool {
+		return self::schedule_full_rebuild();
 	}
 
-	private static function schedule_full_rebuild(): void {
+	/**
+	 * @return bool Whether a new rebuild was queued.
+	 */
+	private static function schedule_full_rebuild(): bool {
 		if ( ! function_exists( 'as_enqueue_async_action' ) ) {
-			return;
+			return false;
 		}
 
+		// Mutually exclusive with the final batch's swap — see do_process_batch().
+		// Held from truncating staging until the new epoch is recorded, so an
+		// older chain's swap either finishes first or sees the new epoch and
+		// stands down. On timeout start anyway rather than silently dropping
+		// a rebuild the merchant asked for.
+		$lock = self::acquire_rebuild_lock( self::START_LOCK_TIMEOUT );
+		if ( false === $lock ) {
+			self::log( 'schedule_full_rebuild: rebuild lock busy past timeout — starting unlocked' );
+		}
+		try {
+			return self::schedule_full_rebuild_locked();
+		} finally {
+			if ( true === $lock ) {
+				self::release_rebuild_lock();
+			}
+		}
+	}
+
+	private static function schedule_full_rebuild_locked(): bool {
 		// Cancel every pending/in-progress batch so no stale chain races the new one.
 		as_unschedule_all_actions( 'otsw_rebuild_index_batch', array(), 'ozulabs-turbo-search-for-woocommerce' );
 
@@ -1545,7 +1673,7 @@ class Indexer {
 		if ( ! $create_ok || ! $truncate_ok ) {
 			Logger::log( sprintf( 'Rebuild setup failed for %s (create_ok=%d truncate_ok=%d): %s', $stage_table, (int) $create_ok, (int) $truncate_ok, $wpdb->last_error ), 'warning' );
 			update_option( 'otsw_last_rebuild_error', 'rebuild_setup_failed', false );
-			return;
+			return false;
 		}
 
 		// Typo-correction vocabulary (otsw_search_terms*) is a Pro-only feature —
@@ -1564,6 +1692,7 @@ class Indexer {
 		delete_option( 'otsw_rebuild_failed_count' );
 		self::log( sprintf( 'NEW REBUILD epoch=%d', $epoch ) );
 		self::enqueue_batch_with_retry( 0, $epoch );
+		return true;
 	}
 
 	/**

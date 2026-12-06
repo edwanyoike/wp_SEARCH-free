@@ -5,7 +5,7 @@ Requires at least: 6.5
 Tested up to:      7.1
 Requires PHP:      8.0
 Requires Plugins:  woocommerce
-Stable tag:        1.11.28
+Stable tag:        1.11.29
 License:           GPLv2 or later
 License URI:       https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -81,12 +81,12 @@ Optionally, yes — "Recent Searches" (on by default, adjustable or disable-able
 
 == Changelog ==
 
+= 1.11.29 =
+* Fix: starting a new index rebuild while the previous one was finishing could swap a half-built index into live search. Starting a rebuild and swapping in the finished index now wait for each other, and the swap is skipped if a newer rebuild has started.
+* Fix: a duplicate final batch of the same rebuild could record a false "staging table empty" error after a successful rebuild.
+* Fix: the "Rebuild index" button now reports an error when the rebuild could not be set up, instead of reporting success.
+
 = 1.11.28 =
 * Fix: after a plugin update, search could keep showing results cached by the previous version for up to a day, so search fixes did not appear right away. Cached results are now cleared once whenever the plugin version changes, including when switching between Free and Pro.
-
-= 1.11.27 =
-* Fix: short searches no longer match products only because a word in their description contains the query. "ear" used to match descriptions mentioning "wear", "heart" or "pearl". Descriptions now match only at the start of a word, so "over-ear" and "earrings" still match. Titles and SKUs still match anywhere.
-* Improvement: products with the search term in their title now always rank above products that match only through their description. A title word that starts with the query (for example "Earrings" for "ear") ranks just below an exact title word.
-* Fix: on sites with APCu, the search rate limiter's counters never expired, so a busy visitor could stay blocked indefinitely. Counters now expire with their time window, and each search is counted once instead of up to three times per request.
 
 See changelog.txt for older releases.

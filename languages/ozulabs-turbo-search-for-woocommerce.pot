@@ -2,14 +2,14 @@
 # This file is distributed under the GPLv2 or later.
 msgid ""
 msgstr ""
-"Project-Id-Version: OzuLabs Turbo Search for WooCommerce 1.11.28\n"
+"Project-Id-Version: OzuLabs Turbo Search for WooCommerce 1.11.29\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/ozulabs-turbo-search-for-woocommerce\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"POT-Creation-Date: 2026-12-06T09:57:51+00:00\n"
+"POT-Creation-Date: 2026-12-06T13:45:33+00:00\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "X-Generator: WP-CLI 2.12.0\n"
 "X-Domain: ozulabs-turbo-search-for-woocommerce\n"
@@ -206,18 +206,22 @@ msgstr ""
 msgid "The last rebuild finished building successfully but the final switch to the new index repeatedly failed — your existing search index was kept and is still active. Check WooCommerce → Status → Logs (source: turbo-search-for-woocommerce) for the underlying database error, then click \"Rebuild Index\" to try again."
 msgstr ""
 
-#: includes/class-admin-settings.php:526
+#: includes/class-admin-settings.php:516
 msgid "Action Scheduler is not available. Please ensure WooCommerce is active."
 msgstr ""
 
+#: includes/class-admin-settings.php:528
+msgid "The rebuild could not be started. Check WooCommerce → Status → Logs for details."
+msgstr ""
+
 #. translators: %s: human-readable time ago string
-#: includes/class-admin-settings.php:766
+#: includes/class-admin-settings.php:751
 #: includes/views/tab-settings.php:50
 #, php-format
 msgid "Last successful index: %s ago"
 msgstr ""
 
-#: includes/class-admin-settings.php:769
+#: includes/class-admin-settings.php:754
 #: includes/views/tab-settings.php:53
 msgid "Last successful index: never"
 msgstr ""

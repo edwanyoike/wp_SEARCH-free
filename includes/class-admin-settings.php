@@ -512,37 +512,22 @@ class Admin_Settings {
 			wp_send_json_error( 'Forbidden', 403 );
 		}
 
-		global $wpdb;
-		$main_table  = $wpdb->prefix . 'otsw_search_index';
-		$stage_table = $wpdb->prefix . 'otsw_search_index_stage';
-
-		// Create the staging table matching the live index schema. (The
-		// vocabulary sidecar staging table is Pro-only — this edition never
-		// creates otsw_search_terms in the first place.)
-		$wpdb->query( $wpdb->prepare( 'CREATE TABLE IF NOT EXISTS %i LIKE %i', $stage_table, $main_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
-		$wpdb->query( $wpdb->prepare( 'TRUNCATE TABLE %i', $stage_table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.DirectDatabaseQuery.SchemaChange
-
 		if ( ! function_exists( 'as_enqueue_async_action' ) ) {
 			wp_send_json_error( esc_html__( 'Action Scheduler is not available. Please ensure WooCommerce is active.', 'ozulabs-turbo-search-for-woocommerce' ), 503 );
 			return;
 		}
 
-		// Cancel every pending/in-progress batch before starting fresh.
-		as_unschedule_all_actions( 'otsw_rebuild_index_batch', array(), 'ozulabs-turbo-search-for-woocommerce' );
-
-		// Millisecond precision — see Indexer::schedule_full_rebuild().
-		$epoch = (int) ( microtime( true ) * 1000 );
-		update_option( 'otsw_rebuild_epoch', $epoch, false );
-		update_option( 'otsw_reindex_processed', 0, false );
-		update_option( 'otsw_is_indexing', 1, false );
-		delete_option( 'otsw_last_rebuild_error' );
-
-		// $unique=false, $priority=10 — the trailing args were previously
-		// (0, true), which cast true to priority 1 instead of the intended 10.
-		as_enqueue_async_action( 'otsw_rebuild_index_batch', array(
-			'last_id' => 0,
-			'epoch'   => $epoch,
-		), 'ozulabs-turbo-search-for-woocommerce', false, 10 );
+		// One code path for every rebuild trigger: Indexer::start_rebuild()
+		// takes the rebuild start/swap lock, prepares the staging table
+		// (checking CREATE/TRUNCATE succeeded), records a new epoch and
+		// enqueues the first batch. This handler used to duplicate that
+		// inline without the lock — truncating staging before moving the
+		// epoch on — which let an older chain's final batch swap a
+		// freshly-truncated staging table live.
+		if ( ! Indexer::start_rebuild() ) {
+			wp_send_json_error( esc_html__( 'The rebuild could not be started. Check WooCommerce → Status → Logs for details.', 'ozulabs-turbo-search-for-woocommerce' ), 500 );
+			return;
+		}
 
 		wp_send_json_success();
 	}
