@@ -180,4 +180,20 @@ final class FrontendTest extends TestCase {
 		Frontend::inject_dropdown_container();
 		$this->assertSame( '<div id="otsw-dropdown-portal"></div>', ob_get_clean() );
 	}
+
+	/**
+	 * Regression test: the "Recent searches" heading inherited the
+	 * uppercase style of the dropdown's section headings, and each saved
+	 * search, drawn as a <button>, could pick up a theme's uppercase button
+	 * style. Both must show in normal case.
+	 */
+	public function test_recent_searches_are_not_shown_in_capitals(): void {
+		$css = (string) file_get_contents( OTSW_PLUGIN_DIR . 'assets/css/search.css' );
+
+		foreach ( array( '.otsw-recent-heading', '.otsw-recent-item' ) as $selector ) {
+			$this->assertSame( 1, preg_match( '/^' . preg_quote( $selector, '/' ) . '\s*\{([^}]*)\}/m', $css, $m ), $selector . ' rule exists' );
+			$this->assertMatchesRegularExpression( '/text-transform:\s*none\s*;/', $m[1], $selector . ' resets text-transform' );
+			$this->assertMatchesRegularExpression( '/letter-spacing:\s*normal\s*;/', $m[1], $selector . ' resets letter-spacing' );
+		}
+	}
 }

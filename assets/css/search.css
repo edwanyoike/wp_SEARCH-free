@@ -320,6 +320,9 @@ form.otsw-form-wrap .otsw-form-btn svg {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
+	font-size: 12px;
+	letter-spacing: normal;
+	text-transform: none;
 }
 
 .otsw-clear-recent {
@@ -341,6 +344,8 @@ form.otsw-form-wrap .otsw-form-btn svg {
 	background: var(--otsw-bg);
 	font: inherit;
 	font-size: 14px;
+	letter-spacing: normal;
+	text-transform: none; /* Show each search as typed, even if the theme uppercases buttons. */
 	text-align: left;
 	cursor: pointer;
 }

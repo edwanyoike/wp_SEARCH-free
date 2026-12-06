@@ -3,6 +3,9 @@
 Older release notes for Turbo Search for WooCommerce (Free). See readme.txt
 for the current and immediately previous release.
 
+= 1.11.28 =
+* Fix: after a plugin update, search could keep showing results cached by the previous version for up to a day, so search fixes did not appear right away. Cached results are now cleared once whenever the plugin version changes, including when switching between Free and Pro.
+
 = 1.11.27 =
 * Fix: short searches no longer match products only because a word in their description contains the query. "ear" used to match descriptions mentioning "wear", "heart" or "pearl". Descriptions now match only at the start of a word, so "over-ear" and "earrings" still match. Titles and SKUs still match anywhere.
 * Improvement: products with the search term in their title now always rank above products that match only through their description. A title word that starts with the query (for example "Earrings" for "ear") ranks just below an exact title word.
