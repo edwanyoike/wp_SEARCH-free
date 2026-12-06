@@ -49,8 +49,10 @@ final class SearchHandlerQueryTest extends TestCase {
 		$this->assertStringNotContainsString( 'MATCH', $this->wpdb->queries[0] );
 		$this->assertStringContainsString( "title LIKE 'ab%'", $this->wpdb->queries[0] );
 		$this->assertStringContainsString( "sku LIKE 'ab%'", $this->wpdb->queries[0] );
-		// Prefix pass must not contain a leading-wildcard scan pattern.
-		$this->assertStringNotContainsString( "'%ab%'", $this->wpdb->queries[0] );
+		// Prefix pass must not FILTER on a leading-wildcard scan pattern (the
+		// ORDER BY scoring may use one — that only ranks the matched rows).
+		$where = strstr( $this->wpdb->queries[0], 'ORDER BY', true );
+		$this->assertStringNotContainsString( "'%ab%'", $where );
 	}
 
 	public function test_every_tier_selects_the_excerpt_column(): void {
@@ -72,7 +74,7 @@ final class SearchHandlerQueryTest extends TestCase {
 				return null;
 			}
 			// Prefix pass returns 2 rows; substring fill returns nothing.
-			return str_contains( $sql, "'%ab%'" ) ? array() : $rows;
+			return str_contains( $sql, 'NOT IN (' ) ? array() : $rows;
 		};
 
 		$results = $this->search( 'ab' );
@@ -96,15 +98,38 @@ final class SearchHandlerQueryTest extends TestCase {
 				return null;
 			}
 			// Prefix pass (title/sku only) finds nothing; substring fill does.
-			return str_contains( $sql, "'%ab%'" ) ? array( $this->fakeRow( 1 ) ) : array();
+			return str_contains( $sql, 'content LIKE' ) ? array( $this->fakeRow( 1 ) ) : array();
 		};
 
 		$results = $this->search( 'ab' );
 
 		$this->assertCount( 2, $this->wpdb->queries );
 		$fill = $this->wpdb->queries[1];
-		$this->assertStringContainsString( "content LIKE '%ab%'", $fill );
+		// Content matches only at a word start — "ear" must not hit "wear" or
+		// "heart" in a description — while title/SKU keep substring matching.
+		$this->assertStringContainsString( "content LIKE 'ab%'", $fill );
+		$this->assertStringContainsString( "content LIKE '% ab%'", $fill );
+		$this->assertStringContainsString( "content LIKE '%-ab%'", $fill );
+		$this->assertStringNotContainsString( "content LIKE '%ab%'", $fill );
+		$this->assertStringContainsString( "title LIKE '%ab%'", $fill );
+		$this->assertStringContainsString( "sku LIKE '%ab%'", $fill );
 		$this->assertCount( 1, $results );
+	}
+
+	public function test_word_score_boosts_title_word_starts_over_description_only_matches(): void {
+		// Regression ("ear"): "Beats Earphones" and "Cowrie Earrings" ranked
+		// below products that matched only through their descriptions, because
+		// no boost covered a title WORD that merely starts with the query. The
+		// per-word score must reward, in order: whole title word (8), title
+		// prefix (4), title word start (6), anywhere in title (2) — so any
+		// title hit outranks a content-only hit (score 0).
+		$this->search( 'ab' );
+
+		$order = strstr( $this->wpdb->queries[0], 'ORDER BY' );
+		$this->assertStringContainsString( "IF(title_padded LIKE '% ab %', 8, 0)", $order );
+		$this->assertStringContainsString( "IF(title_normalized LIKE 'ab%', 4, 0)", $order );
+		$this->assertStringContainsString( "IF(title_padded LIKE '% ab%', 6, 0)", $order );
+		$this->assertStringContainsString( "IF(title_normalized LIKE '%ab%', 2, 0)", $order );
 	}
 
 	public function test_no_substring_fill_when_prefix_pass_fills_the_limit(): void {
@@ -498,7 +523,7 @@ final class SearchHandlerQueryTest extends TestCase {
 		$this->search( 'hazina' );
 
 		foreach ( $this->wpdb->queries as $sql ) {
-			$this->assertStringNotContainsString( "content LIKE '%hazina%'", $sql );
+			$this->assertStringNotContainsString( 'content LIKE', $sql );
 		}
 	}
 
@@ -597,7 +622,7 @@ final class SearchHandlerQueryTest extends TestCase {
 			}
 			// Only the OR-joined relaxation pass (word groups joined by OR, not
 			// AND) finds anything.
-			return str_contains( $sql, "') OR (" ) ? array( $this->fakeRow( 1 ) ) : array();
+			return str_contains( $sql, ") OR (title LIKE" ) ? array( $this->fakeRow( 1 ) ) : array();
 		};
 
 		$results = $this->search( 'ab cd' );
@@ -605,7 +630,7 @@ final class SearchHandlerQueryTest extends TestCase {
 		$this->assertCount( 1, $results );
 		$relaxed = array_values( array_filter(
 			$this->wpdb->queries,
-			static fn( string $sql ): bool => str_contains( $sql, "') OR (" )
+			static fn( string $sql ): bool => str_contains( $sql, ") OR (title LIKE" )
 		) );
 		$this->assertNotEmpty( $relaxed );
 		$this->assertStringNotContainsString( 'MATCH', $relaxed[0], 'this is the LIKE-tier fallback, not FULLTEXT' );
@@ -620,7 +645,7 @@ final class SearchHandlerQueryTest extends TestCase {
 		$this->search( 'ab cd' );
 
 		foreach ( $this->wpdb->queries as $sql ) {
-			$this->assertStringNotContainsString( "') OR (", $sql, 'the OR-relaxation must not run once results already exist' );
+			$this->assertStringNotContainsString( ") OR (title LIKE", $sql, 'the OR-relaxation must not run once results already exist' );
 		}
 	}
 
@@ -628,7 +653,7 @@ final class SearchHandlerQueryTest extends TestCase {
 		$this->search( 'ab' );
 
 		foreach ( $this->wpdb->queries as $sql ) {
-			$this->assertStringNotContainsString( "') OR (", $sql );
+			$this->assertStringNotContainsString( ") OR (title LIKE", $sql );
 		}
 	}
 
@@ -644,11 +669,12 @@ final class SearchHandlerQueryTest extends TestCase {
 
 		$relaxed = array_values( array_filter(
 			$this->wpdb->queries,
-			static fn( string $sql ): bool => str_contains( $sql, "') OR (" )
+			static fn( string $sql ): bool => str_contains( $sql, ") OR (title LIKE" )
 		) );
 		$this->assertNotEmpty( $relaxed );
-		$this->assertStringContainsString( "content LIKE '%ab%'", $relaxed[0] );
-		$this->assertStringContainsString( "content LIKE '%cd%'", $relaxed[0] );
+		$this->assertStringContainsString( "content LIKE '% ab%'", $relaxed[0] );
+		$this->assertStringContainsString( "content LIKE '% cd%'", $relaxed[0] );
+		$this->assertStringNotContainsString( "content LIKE '%ab%'", $relaxed[0] );
 	}
 
 	// ── Expensive-fallback-tier guard ────────────────────────────────────────
@@ -703,7 +729,7 @@ final class SearchHandlerQueryTest extends TestCase {
 			// this guard — only the RELAXED (no leading "+") pass is gated.
 			$is_relaxed_fulltext = str_contains( $sql, 'IN BOOLEAN MODE' ) && ! str_contains( $sql, "('+" );
 			$this->assertFalse( $is_relaxed_fulltext, 'no FULLTEXT relaxation pass once the budget is spent' );
-			$this->assertStringNotContainsString( "') OR (", $sql, 'no LIKE OR-relaxation pass once the budget is spent' );
+			$this->assertStringNotContainsString( ") OR (title LIKE", $sql, 'no LIKE OR-relaxation pass once the budget is spent' );
 		}
 	}
 

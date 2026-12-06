@@ -240,10 +240,6 @@ class Query_Normalizer {
 	/**
 	 * Build the cache key for a normalized query.
 	 *
-	 * The key is computed from the PRE-synonym-expansion query, so synonym
-	 * configuration changes do not change key shapes (a cache-version bump
-	 * invalidates instead).
-	 *
 	 * @param string $normalized    Output of normalize().
 	 * @param string $currency      Validated ISO-4217 currency code.
 	 * @param int    $cache_version Current otsw_cache_version.

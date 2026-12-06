@@ -128,8 +128,9 @@ final class CacheKeyParityTest extends TestCase {
 		$expected_key = $this->scopedRlKey( '' ); // no REMOTE_ADDR set in this test environment
 		$this->assertSame( 1, $GLOBALS['otsw_test_rate_limits'][ $expected_key ]['hits'] ?? null );
 
-		// A second call within the window must increment the same counter,
+		// A second request within the window must increment the same counter,
 		// not reset it or use a different key.
+		\OTSW\Search\Rate_Limiter::reset_request_state(); // new simulated request
 		$this->interceptedKey();
 		$this->assertSame( 2, $GLOBALS['otsw_test_rate_limits'][ $expected_key ]['hits'] ?? null );
 	}
@@ -144,6 +145,23 @@ final class CacheKeyParityTest extends TestCase {
 
 		$expected_key = $this->scopedRlKey( '203.0.113.7' );
 		$this->assertSame( 1, $GLOBALS['otsw_test_rate_limits'][ $expected_key ]['hits'] ?? null );
+	}
+
+	public function test_cache_miss_falling_through_to_rest_is_charged_only_once(): void {
+		// Regression: on a cache miss the MU intercept returns and the same
+		// PHP request continues into the REST route, whose
+		// check_permissions() used to charge the same counter again (and
+		// WordPress runs that permission_callback twice per request) — every
+		// uncached search cost up to 3 units of the configured limit.
+		$_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+		$_GET['q']              = 'uncached query';
+		$this->interceptedKey(); // MU path: miss, falls through.
+
+		$req = new WP_REST_Request( array( '_wpnonce' => 'x' ) );
+		$this->assertTrue( \OTSW\Search\Search_Handler::check_permissions( $req ) ); // dispatch
+		$this->assertTrue( \OTSW\Search\Search_Handler::check_permissions( $req ) ); // Allow header
+
+		$this->assertSame( 1, $GLOBALS['otsw_test_rate_limits'][ $this->scopedRlKey( '203.0.113.9' ) ]['hits'] ?? null );
 	}
 
 	// ── Rate-limit parity with a non-default administrator setting ──────────

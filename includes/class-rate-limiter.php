@@ -76,9 +76,25 @@ class Rate_Limiter {
 		$key = Query_Normalizer::site_scope() . '_' . $key;
 
 		if ( function_exists( 'apcu_inc' ) ) {
+			// apcu_inc() on a missing key does NOT fail: since APCu 5.1.12 it
+			// creates the key itself, with the $ttl argument as its lifetime
+			// (default 0 = never expires). A "seed on failure" branch would
+			// therefore never run, and every counter would live forever — one
+			// IP's lifetime total, not a per-window count, blocking that IP
+			// for good after $max_requests searches.
+			//
+			// apcu_add() atomically creates the window's counter with its
+			// TTL only if it is absent (a no-op otherwise), so the window
+			// starts at the first request and expires $window_seconds later.
+			// The TTL is also passed to apcu_inc() so the tiny gap where the
+			// key could expire between the two calls still re-creates it
+			// with an expiry rather than a permanent one.
+			apcu_add( $key, 0, $window_seconds );
 			$success = false;
-			$count   = apcu_inc( $key, 1, $success );
-			if ( ! $success ) {
+			$count   = apcu_inc( $key, 1, $success, $window_seconds );
+			if ( ! $success || false === $count ) {
+				// Unexpected (e.g. a non-integer value under this key): reseed
+				// rather than block traffic over a cache-state problem.
 				apcu_store( $key, 1, $window_seconds );
 				$count = 1;
 			}
@@ -86,6 +102,49 @@ class Rate_Limiter {
 		}
 
 		return self::allow_via_db( $key, $max_requests, $window_seconds );
+	}
+
+	/**
+	 * Per-request memo for allow_search(), keyed by limiter key.
+	 *
+	 * @var array<string, bool>
+	 */
+	private static array $search_decisions = array();
+
+	/**
+	 * Charge the shopper search rate limit for this client, at most once per
+	 * PHP request.
+	 *
+	 * The same request can reach the search limit up to three times: the
+	 * MU cache-bypass fast path charges it, then on a cache miss falls
+	 * through to the REST route, whose permission_callback runs once for
+	 * dispatch and AGAIN in WordPress core's rest_send_allow_header() (it
+	 * re-invokes every handler's permission_callback to build the Allow
+	 * response header). Confirmed live on the Pro edition, which shares this
+	 * code: each uncached search cost 3 units, so the default 60/min limit
+	 * blocked a shopper after ~20 searches. The first call records the
+	 * decision; any later call in the same request returns it unchanged.
+	 *
+	 * @param string $client_ip Client IP (after the otsw_get_client_ip filter).
+	 * @return bool True when allowed.
+	 */
+	public static function allow_search( string $client_ip ): bool {
+		$key = 'otsw_rl_' . md5( $client_ip );
+		if ( ! array_key_exists( $key, self::$search_decisions ) ) {
+			[ $max, $window ]               = self::resolved_search_limit();
+			self::$search_decisions[ $key ] = self::allow( $key, $max, $window );
+		}
+		return self::$search_decisions[ $key ];
+	}
+
+	/**
+	 * Clear the per-request memo. Only for tests, which run many simulated
+	 * requests inside one PHP process.
+	 *
+	 * @internal
+	 */
+	public static function reset_request_state(): void {
+		self::$search_decisions = array();
 	}
 
 	/**

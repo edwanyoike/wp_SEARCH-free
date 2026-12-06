@@ -1,7 +1,7 @@
 # Turbo Search for WooCommerce (Free) — WordPress.org Compliance Status
 
 This file records this plugin's compliance state against the shared
-[`ozulabs/WORDPRESS_ORG_HANDBOOK.md`](../WORDPRESS_ORG_HANDBOOK.md) — the generic WordPress.org
+[`ozulabs/WORDPRESS_ORG_HANDBOOK.md`](../../WORDPRESS_ORG_HANDBOOK.md) — the generic WordPress.org
 Plugin Handbook extraction used across every OzuLabs product listed there. Read the shared file
 for what each rule *is*; this file records what was actually verified in **this** codebase, when,
 and this product's own findings against those rules. Section numbers below match the shared
@@ -560,7 +560,7 @@ release gate.
   entries, matching the handbook's explicit guidance.
 - **`Plugin URI` — confirmed collision, fixed.** Both editions previously declared the identical
   `Plugin URI: https://ozulabs.com` — confirmed by direct comparison against
-  `wp_search/turbo-search-for-woocommerce.php`'s header, the exact duplicate-URI problem the
+  `wp_search/pro/turbo-search-for-woocommerce.php`'s header, the exact duplicate-URI problem the
   handbook calls out ("do not use the same URI for your free and pro plugin. It ends badly.").
   Fixed: Free now points at `https://ozulabs.com/plugins/turbo-search/` (verified live and
   resolving 200 before use — `curl -sL -o /dev/null -w '%{http_code} %{url_effective}'
@@ -1127,7 +1127,7 @@ copy.** Confirmed accurate: `init()`'s new file-existence repair (from the Corre
 any site still running Free, but does nothing for a Pro-only site, and does nothing to *prevent*
 removal in the first place — Free's own deactivation/uninstall on one site could still delete the
 network-wide MU file out from under a different site. The reviewer also correctly flagged that Pro's
-own repository (`../wp_search/`) still only checks its version marker, not file existence — that is a
+own repository (`../pro/`) still only checks its version marker, not file existence — that is a
 separate product/repo and out of scope for this fix; flagged to the user rather than silently edited.
 
 **2. LOW — shared usermeta protection was current-site only, same as the MU file's original gap.**

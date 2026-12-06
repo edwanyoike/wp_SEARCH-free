@@ -64,12 +64,12 @@ class Search_Handler {
 		}
 
 		// Per-IP rate limiting. Configurable on the Settings tab; defaults
-		// match the previous fixed 60/minute. Bounds resolution is shared with
-		// the MU cache-bypass fast path via Rate_Limiter::resolved_search_limit()
-		// so the two paths can never enforce different effective limits.
-		$ip               = self::get_client_ip();
-		[ $max, $window ] = Rate_Limiter::resolved_search_limit();
-		if ( ! Rate_Limiter::allow( 'otsw_rl_' . md5( $ip ), $max, $window ) ) {
+		// match the previous fixed 60/minute. allow_search() shares the
+		// limit's bounds with the MU cache-bypass fast path and charges at
+		// most once per request — WordPress calls this permission_callback
+		// twice per REST request, and a cache miss the MU path already
+		// charged falls through to here.
+		if ( ! Rate_Limiter::allow_search( self::get_client_ip() ) ) {
 			return new \WP_Error( 'rest_too_many_requests', esc_html__( 'Too many requests.', 'ozulabs-turbo-search-for-woocommerce' ), array( 'status' => 429 ) );
 		}
 
@@ -475,13 +475,19 @@ class Search_Handler {
 		//
 		// Scores a whole-word title hit above a title-prefix hit, per word, so a
 		// product matching more of the query outranks one matching less of it.
+		// The last two terms make ANY title hit outrank a content-only hit: a
+		// title word that starts with the query (6) and the query anywhere in
+		// the title (2). Without them "ear" ranked two best-selling necklaces,
+		// matched only through their descriptions, above the one real earring
+		// (seen live on a store catalog), and "Beats Earphones" sat below an
+		// Apple Watch whose description merely said "heart" (demo.ozupay.com).
 		$word_score_sql    = '';
 		$word_score_params = array();
 		foreach ( $words as $word ) {
-			$escaped             = $wpdb->esc_like( $word );
-			$word_score_sql     .= ' + IF(title_padded LIKE %s, 8, 0) + IF(title_normalized LIKE %s, 4, 0)';
-			$word_score_params[] = '% ' . $escaped . ' %';
-			$word_score_params[] = $escaped . '%';
+			$escaped         = $wpdb->esc_like( $word );
+			$word_score_sql .= ' + IF(title_padded LIKE %s, 8, 0) + IF(title_normalized LIKE %s, 4, 0)'
+				. ' + IF(title_padded LIKE %s, 6, 0) + IF(title_normalized LIKE %s, 2, 0)';
+			array_push( $word_score_params, '% ' . $escaped . ' %', $escaped . '%', '% ' . $escaped . '%', '%' . $escaped . '%' );
 		}
 
 		// ── Tier 2: prefix LIKE (index-served, AND across words) ─────────────────
@@ -560,9 +566,12 @@ class Search_Handler {
 				$groups = array();
 				$params = array();
 				foreach ( $words as $word ) {
-					$escaped  = $wpdb->esc_like( $word );
-					$groups[] = '(title LIKE %s OR sku LIKE %s OR content LIKE %s)';
-					array_push( $params, '%' . $escaped . '%', '%' . $escaped . '%', '%' . $escaped . '%' );
+					$escaped = $wpdb->esc_like( $word );
+					// Title/SKU keep substring matching; content only matches at a
+					// word start so "ear" no longer hits "wear" or "heart".
+					[ $content_sql, $content_params ] = self::content_word_start_condition( $escaped );
+					$groups[]                         = '(title LIKE %s OR sku LIKE %s OR ' . $content_sql . ')';
+					array_push( $params, '%' . $escaped . '%', '%' . $escaped . '%', ...$content_params );
 				}
 				$where_sql = '(' . implode( ' AND ', $groups ) . ') ' . $stock_clause; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
@@ -691,9 +700,10 @@ class Search_Handler {
 			$or_groups     = array();
 			$or_params     = array();
 			foreach ( $words as $word ) {
-				$escaped     = $wpdb->esc_like( $word );
-				$or_groups[] = '(title LIKE %s OR sku LIKE %s OR content LIKE %s)';
-				array_push( $or_params, '%' . $escaped . '%', '%' . $escaped . '%', '%' . $escaped . '%' );
+				$escaped                          = $wpdb->esc_like( $word );
+				[ $content_sql, $content_params ] = self::content_word_start_condition( $escaped );
+				$or_groups[]                      = '(title LIKE %s OR sku LIKE %s OR ' . $content_sql . ')';
+				array_push( $or_params, '%' . $escaped . '%', '%' . $escaped . '%', ...$content_params );
 			}
 			$where_sql = '(' . implode( ' OR ', $or_groups ) . ') ' . $stock_clause; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
@@ -749,6 +759,36 @@ class Search_Handler {
 		 * @param string $query   The sanitized search query.
 		 */
 		return (array) apply_filters( 'otsw_search_results', $results, $query );
+	}
+
+	/**
+	 * Characters treated as a word boundary inside the indexed content blob.
+	 * Covers spaces/newlines between words, hyphenated compounds ("over-ear"),
+	 * path-style taxonomy terms ("Audio/Earbuds") and opening brackets/quotes.
+	 */
+	private const CONTENT_WORD_SEPARATORS = array( ' ', "\n", "\t", '-', '/', '(', '"' );
+
+	/**
+	 * Builds a "content contains a word starting with X" condition.
+	 *
+	 * A bare content LIKE '%x%' matched the query inside unrelated words
+	 * ("ear" in "wear", "heart", "pearl"), dragging products into the
+	 * results through their descriptions alone. Titles and SKUs keep
+	 * substring matching — they are short, and a hit there is a strong
+	 * signal — but content is long free text, so only word starts count.
+	 *
+	 * @param string $escaped Word already passed through $wpdb->esc_like().
+	 * @return array{0: string, 1: string[]} SQL fragment with %s placeholders, and its params.
+	 */
+	private static function content_word_start_condition( string $escaped ): array {
+		$params = array( $escaped . '%' );
+		foreach ( self::CONTENT_WORD_SEPARATORS as $separator ) {
+			$params[] = '%' . $separator . $escaped . '%';
+		}
+		return array(
+			'(' . implode( ' OR ', array_fill( 0, count( $params ), 'content LIKE %s' ) ) . ')',
+			$params,
+		);
 	}
 
 	/**

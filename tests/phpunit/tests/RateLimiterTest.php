@@ -16,6 +16,15 @@ final class RateLimiterTest extends TestCase {
 		otsw_tests_reset();
 	}
 
+	protected function tearDown(): void {
+		// test_fails_open_when_the_table_is_missing installs a fake-DB
+		// handler and error that otsw_tests_reset() does not clear; without
+		// this any later DB-path test silently fails open.
+		global $wpdb;
+		$wpdb->handler    = null;
+		$wpdb->last_error = '';
+	}
+
 	/**
 	 * Rate_Limiter::allow() folds Query_Normalizer::site_scope() into every
 	 * key itself now (so one site's visitor can't exhaust another's limit
@@ -133,5 +142,112 @@ final class RateLimiterTest extends TestCase {
 
 		$this->assertTrue( Rate_Limiter::allow( 'k', 1, 60 ) );
 		$this->assertTrue( Rate_Limiter::allow( 'k', 1, 60 ), 'still allowed — the missing table never lets a real count accumulate' );
+	}
+
+	// ── APCu path ────────────────────────────────────────────────────────────
+	// Simulated via the namespaced shadows in tests/phpunit/overrides.php,
+	// which mirror real APCu: apcu_inc() on a missing key CREATES it with TTL
+	// 0 (never expires). The limiter used to rely on apcu_inc() failing for
+	// a missing key to set the window TTL, so on any host with APCu every
+	// counter lived forever and an IP was blocked for good after
+	// max_requests total searches.
+
+	private function withApcu(): void {
+		$GLOBALS['otsw_test_apcu']     = array();
+		$GLOBALS['otsw_test_apcu_now'] = 1000;
+	}
+
+	public function test_apcu_path_allows_up_to_max_then_denies(): void {
+		$this->withApcu();
+		for ( $i = 1; $i <= 3; $i++ ) {
+			$this->assertTrue( Rate_Limiter::allow( 'k', 3, 60 ), "request $i should be allowed" );
+		}
+		$this->assertFalse( Rate_Limiter::allow( 'k', 3, 60 ) );
+	}
+
+	public function test_apcu_counter_is_created_with_the_window_ttl(): void {
+		$this->withApcu();
+		Rate_Limiter::allow( 'k', 5, 60 );
+
+		$this->assertSame( 1060, $GLOBALS['otsw_test_apcu_expires'][ $this->scopedKey( 'k' ) ] ?? null, 'counter must expire at the end of its window, never 0' );
+	}
+
+	public function test_apcu_denied_ip_is_allowed_again_after_the_window(): void {
+		$this->withApcu();
+		$this->assertTrue( Rate_Limiter::allow( 'k', 2, 60 ) );
+		$this->assertTrue( Rate_Limiter::allow( 'k', 2, 60 ) );
+		$this->assertFalse( Rate_Limiter::allow( 'k', 2, 60 ) );
+
+		$GLOBALS['otsw_test_apcu_now'] = 1061; // window over
+		$this->assertTrue( Rate_Limiter::allow( 'k', 2, 60 ), 'a new window must start fresh' );
+		$this->assertSame( 1, $GLOBALS['otsw_test_apcu'][ $this->scopedKey( 'k' ) ] );
+	}
+
+	public function test_apcu_hits_within_a_window_do_not_extend_it(): void {
+		$this->withApcu();
+		Rate_Limiter::allow( 'k', 100, 60 );
+		$GLOBALS['otsw_test_apcu_now'] = 1050;
+		Rate_Limiter::allow( 'k', 100, 60 );
+
+		$this->assertSame( 1060, $GLOBALS['otsw_test_apcu_expires'][ $this->scopedKey( 'k' ) ] );
+	}
+
+	public function test_apcu_non_integer_value_reseeds_instead_of_blocking(): void {
+		$this->withApcu();
+		$GLOBALS['otsw_test_apcu'][ $this->scopedKey( 'k' ) ] = 'garbage';
+
+		$this->assertTrue( Rate_Limiter::allow( 'k', 1, 60 ) );
+		$this->assertSame( 1, $GLOBALS['otsw_test_apcu'][ $this->scopedKey( 'k' ) ] );
+	}
+
+	public function test_apcu_keys_are_scoped_per_site(): void {
+		// Two installs on one PHP-FPM pool share APCu; one site's visitor
+		// must not exhaust another site's limit.
+		$this->withApcu();
+		$this->assertTrue( Rate_Limiter::allow( 'k', 1, 60 ) );
+		$this->assertFalse( Rate_Limiter::allow( 'k', 1, 60 ) );
+
+		$GLOBALS['otsw_test_home_url'] = 'https://other-store.test';
+		$this->assertTrue( Rate_Limiter::allow( 'k', 1, 60 ) );
+	}
+
+	public function test_apcu_path_does_not_write_the_db_table(): void {
+		$this->withApcu();
+		Rate_Limiter::allow( 'k', 5, 60 );
+
+		$this->assertArrayNotHasKey( $this->scopedKey( 'k' ), $GLOBALS['otsw_test_rate_limits'] ?? array() );
+	}
+
+	// ── allow_search(): once per request ─────────────────────────────────────
+
+	public function test_allow_search_charges_once_per_request(): void {
+		Rate_Limiter::allow_search( '198.51.100.1' );
+		Rate_Limiter::allow_search( '198.51.100.1' );
+
+		$this->assertSame( 1, $GLOBALS['otsw_test_rate_limits'][ $this->scopedKey( 'otsw_rl_' . md5( '198.51.100.1' ) ) ]['hits'] );
+	}
+
+	public function test_allow_search_memoizes_a_denial_too(): void {
+		update_option( 'otsw_rate_limit_requests', 1 );
+		$this->assertTrue( Rate_Limiter::allow_search( '198.51.100.5' ) );
+		Rate_Limiter::reset_request_state();
+		$this->assertFalse( Rate_Limiter::allow_search( '198.51.100.5' ) );
+		$this->assertFalse( Rate_Limiter::allow_search( '198.51.100.5' ), 'a denied request must not get a second chance later in the same request' );
+	}
+
+	public function test_allow_search_uses_the_configured_limit(): void {
+		update_option( 'otsw_rate_limit_requests', 2 );
+		for ( $i = 0; $i < 2; $i++ ) {
+			Rate_Limiter::reset_request_state();
+			$this->assertTrue( Rate_Limiter::allow_search( '198.51.100.2' ) );
+		}
+		Rate_Limiter::reset_request_state();
+		$this->assertFalse( Rate_Limiter::allow_search( '198.51.100.2' ) );
+	}
+
+	public function test_allow_search_memo_is_per_ip(): void {
+		update_option( 'otsw_rate_limit_requests', 1 );
+		$this->assertTrue( Rate_Limiter::allow_search( '198.51.100.3' ) );
+		$this->assertTrue( Rate_Limiter::allow_search( '198.51.100.4' ) );
 	}
 }

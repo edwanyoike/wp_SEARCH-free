@@ -3,7 +3,7 @@
  * Turbo Search for WooCommerce Cache Bypass
  *
  * Description: Must-Use (MU) plugin companion for Turbo Search for WooCommerce. Intercepts search REST API queries early to bypass the standard WordPress boot process when a cache hit is available.
- * Version:     1.11.26
+ * Version:     1.11.27
  * Author:      Ozulabs
  * Author URI:  https://ozulabs.com
  * License:     GPLv2 or later
@@ -135,17 +135,16 @@ function otsw_cache_bypass_intercept(): void {
 	// before that route is ever dispatched — without a matching check here, a
 	// cache-warm query could be flooded with no rate limit applied at all,
 	// since the nonce above is the shared, non-secret guest 'wp_rest' nonce
-	// and proves nothing about the requester. Same key format (so a request
-	// denied here and one denied by the REST route share one counter, not
-	// two) and the same bounds, read via Rate_Limiter::resolved_search_limit()
-	// so this can never drift back onto a hardcoded default while the REST
-	// route honors whatever an administrator configured.
+	// and proves nothing about the requester. Rate_Limiter::allow_search()
+	// uses the same counter and administrator-configured bounds as the REST
+	// route, and memoizes its decision per request: on a cache miss this
+	// request falls through to the REST route, whose permission check then
+	// reuses this decision instead of charging the limit again.
 	require_once $edition_dir . '/includes/class-rate-limiter.php';
 	$client_ip = sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized on this line
 	/** This filter is documented in includes/class-search-handler.php */
-	$client_ip                        = (string) apply_filters( 'otsw_get_client_ip', $client_ip );
-	[ $otsw_rl_max, $otsw_rl_window ] = \OTSW\Search\Rate_Limiter::resolved_search_limit();
-	if ( ! \OTSW\Search\Rate_Limiter::allow( 'otsw_rl_' . md5( $client_ip ), $otsw_rl_max, $otsw_rl_window ) ) {
+	$client_ip = (string) apply_filters( 'otsw_get_client_ip', $client_ip );
+	if ( ! \OTSW\Search\Rate_Limiter::allow_search( $client_ip ) ) {
 		header( 'Content-Type: application/json; charset=utf-8' );
 		header( 'Cache-Control: no-store' );
 		http_response_code( 429 );

@@ -134,7 +134,7 @@ If the plugin handles checkout pages, payment data, or interacts with WooCommerc
 ## 7. Plugin Check (PCP) Requirements
 
 **Before any WordPress.org submission or resubmission of this plugin, also read
-`../WORDPRESS_ORG_HANDBOOK.md`** — the shared, full WordPress Plugin Handbook extraction used
+`../../WORDPRESS_ORG_HANDBOOK.md`** — the shared, full WordPress Plugin Handbook extraction used
 across every OzuLabs product listed on WordPress.org. The summary below is the short list worth
 remembering day to day; the shared handbook is the authoritative, section-by-section reference
 (readme.txt parsing mechanics, SVN release workflow, the full 33-check Plugin Check breakdown,

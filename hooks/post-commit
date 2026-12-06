@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the distributable zip and archives the previous version after every
 # commit, then syncs the zip into the shared top-level dist/<slug>/ folder at
-# /home/edu/kiro/ozulabs/dist/turbo-search-free/ so every product's builds
+# ozulabs/dist/turbo-search-free/ (two levels up from ozulabs/wp_search/free/) so every product's builds
 # live in one place without mixing zips together.
 # No commit step here — this only packages whatever HEAD already is, so it
 # can never recurse into itself (unlike build.sh, which bumps the version
@@ -13,7 +13,7 @@ set -euo pipefail
 
 PLUGIN_SLUG="ozulabs-turbo-search-for-woocommerce"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SHARED_DIST="$(cd "$REPO_DIR/.." && pwd)/dist/turbo-search-free"
+SHARED_DIST="$(cd "$REPO_DIR/../.." && pwd)/dist/turbo-search-free"
 TMP_DIR="/tmp/${PLUGIN_SLUG}"
 
 cd "$REPO_DIR"
@@ -112,7 +112,7 @@ rm -rf "$TMP_DIR"
 
 echo "[post-commit] Built dist/${ZIP_NAME}"
 
-# ── Sync into the shared top-level dist/ (sibling of this repo) ─────────────
+# ── Sync into the shared top-level ozulabs/dist/ (two levels up) ──────────
 if [ -d "$SHARED_DIST" ] || mkdir -p "$SHARED_DIST/archive" 2>/dev/null; then
   mkdir -p "$SHARED_DIST/archive"
   # [0-9]* (not a bare *) so this can't also match

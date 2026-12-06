@@ -80,11 +80,25 @@ final class SearchHandlerRequestTest extends TestCase {
 	public function test_rate_limit_returns_429_after_sixty_requests(): void {
 		$req = new WP_REST_Request( array( '_wpnonce' => 'x' ) );
 		for ( $i = 0; $i < 60; $i++ ) {
+			\OTSW\Search\Rate_Limiter::reset_request_state(); // each iteration is a separate HTTP request
 			$this->assertTrue( Search_Handler::check_permissions( $req ) );
 		}
+		\OTSW\Search\Rate_Limiter::reset_request_state();
 		$result = Search_Handler::check_permissions( $req );
 		$this->assertInstanceOf( WP_Error::class, $result );
 		$this->assertSame( 'rest_too_many_requests', $result->get_error_code() );
+	}
+
+	public function test_permission_callback_rerun_in_the_same_request_does_not_recharge(): void {
+		// WordPress core calls permission_callback twice per REST request
+		// (dispatch, then rest_send_allow_header() for the Allow header).
+		// Each call used to charge the limit.
+		$req = new WP_REST_Request( array( '_wpnonce' => 'x' ) );
+		$this->assertTrue( Search_Handler::check_permissions( $req ) );
+		$this->assertTrue( Search_Handler::check_permissions( $req ) );
+
+		$key = \OTSW\Search\Query_Normalizer::site_scope() . '_otsw_rl_' . md5( '' );
+		$this->assertSame( 1, $GLOBALS['otsw_test_rate_limits'][ $key ]['hits'] ?? null );
 	}
 
 	// ── Input gates ──────────────────────────────────────────────────────────

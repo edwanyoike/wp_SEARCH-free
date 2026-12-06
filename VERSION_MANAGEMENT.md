@@ -11,7 +11,7 @@ clean and traceable to a specific shipped zip.
 a live site or otherwise handed to a user as "ready" — always run
 `./build.sh` instead.** `build.sh` is what bumps the version; a plain
 `git commit` does not, and the `post-commit` git hook that mirrors zips into
-the shared top-level `dist/` (see the combined `../VERSION_MANAGEMENT.md`)
+the shared top-level `dist/` (see the combined `../../VERSION_MANAGEMENT.md`)
 explicitly does **not** bump anything either — it only packages whatever
 version is *currently* in the plugin header.
 
@@ -45,8 +45,8 @@ This project strictly adheres to Semantic Versioning.
 When a single release bundles several fixes plus one new feature, the
 feature decides the bump — pick minor, don't undercount it as a patch.
 
-Note `../PORTING.md` for how feature parity with the Pro edition
-(`wp_search/`) is tracked — Free and Pro version numbers are independent of
+Note `../pro/PORTING.md` for how feature parity with the Pro edition
+(`../pro/`) is tracked — Free and Pro version numbers are independent of
 each other; only bump this repo's version when this repo's code changed.
 
 ## 2. The Two Version Strings
@@ -122,7 +122,7 @@ git push origin vX.Y.Z
 Upload `dist/turbo-search-for-woocommerce-X.Y.Z.zip` directly to the target
 site's WordPress dashboard, attach it to a GitHub Release matching the tag,
 or submit it through the wordpress.org SVN process if this edition is listed
-there. Unlike Pro (see `../wp_search/DEPLOYMENT.md`), this edition has no
+there. Unlike Pro (see `../pro/DEPLOYMENT.md`), this edition has no
 sanctioned scripted server deploy target — it isn't installed on
 `thogotodeli.com`/`ozulabs.com`, and the copy of it found on `thogotodeli` in
 practice is an unmanaged leftover (running `1.3.15`, a version this repo's

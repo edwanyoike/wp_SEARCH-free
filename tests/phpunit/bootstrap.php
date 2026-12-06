@@ -97,6 +97,14 @@ define( 'WP_PLUGIN_DIR', $otsw_tests_plugin_dir );
 
 // ── Test-state stores ──────────────────────────────────────────────────────
 function otsw_tests_reset(): void {
+	// Simulated APCu is opt-in per test (see tests/phpunit/overrides.php);
+	// unset, not emptied, so function_exists( 'apcu_*' ) reports the real,
+	// absent extension by default.
+	unset( $GLOBALS['otsw_test_apcu'], $GLOBALS['otsw_test_apcu_expires'], $GLOBALS['otsw_test_apcu_now'] );
+	$GLOBALS['otsw_test_home_url'] = 'https://example.test';
+	if ( class_exists( '\\OTSW\\Search\\Rate_Limiter' ) ) {
+		\OTSW\Search\Rate_Limiter::reset_request_state();
+	}
 	$GLOBALS['otsw_test_blog_id']       = 1;
 	$GLOBALS['otsw_test_options']       = array();
 	$GLOBALS['otsw_test_transients']    = array();
@@ -538,7 +546,7 @@ function admin_url( string $path = '' ): string {
 	return 'https://example.test/wp-admin/' . ltrim( $path, '/' );
 }
 function home_url( string $path = '' ): string {
-	return 'https://example.test' . $path;
+	return ( $GLOBALS['otsw_test_home_url'] ?? 'https://example.test' ) . $path;
 }
 function get_current_blog_id(): int {
 	return (int) ( $GLOBALS['otsw_test_blog_id'] ?? 1 );

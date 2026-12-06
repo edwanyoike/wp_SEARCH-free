@@ -3,3 +3,7 @@
 .phpunit.cache/
 /dist/
 turbo-search-for-woocommerce.zip
+
+# Local pre-submission review reports (WordPress.org) — kept on disk, not in git.
+# Older ones committed before this rule stay tracked.
+/WORDPRESS_ORG_*REVIEW_*
